@@ -71,44 +71,73 @@ pub async fn run_transmit(options: TransmitOptions) -> Result<(), TransmitError>
     // Generate a random SSRC
     let ssrc: u32 = rand_ssrc();
 
+    // RTP stream state, held across `--loop` iterations. Resetting any of this
+    // per iteration restarts the sequence at 0 mid-stream, which the receiver
+    // correctly reads as a burst of stale reordered packets and drops wholesale
+    // ("got old packet 0, expected 72, gap 72 <= max_reorder (100), dropping!").
+    // The loop is meant to be one continuous page, not a new stream each pass.
+    let mut sequence: u16 = 0;
+    let mut timestamp: u32 = 0;
+    let mut total_samples_sent: u64 = 0;
+
+    // RFC 3551: G.722 carries a 8 kHz RTP clock despite sampling at 16 kHz, so
+    // its timestamp advances by half the frame's sample count. Every other
+    // codec here advances by the full count.
+    let ts_increment = options.codec.rtp_timestamp_increment(frame_size);
+
+    // Read and encode the whole file up front, exactly as the Polycom
+    // transmitter does. Encoding inside the send loop put a per-frame codec
+    // round-trip on the critical path: frames carrying 20 ms of audio went out
+    // every ~26 ms, so the receiver starved by ~30% and the page played back
+    // choppy with a stream of resampler timestamp discontinuities. The pacing
+    // sleep below can only ever wait, never catch up, so any per-frame work
+    // that overruns the frame duration becomes the send rate.
+    let samples = read_audio_file(&options.file, sample_rate)?;
+
+    if !options.quiet {
+        let duration = samples.len() as f64 / sample_rate as f64;
+        println!("  Duration: {:.1}s ({} samples)", duration, samples.len());
+        print!("  Encoding...");
+        io::stdout().flush().ok();
+    }
+
+    // (encoded payload, input samples it represents) - the last frame is padded
+    // to a whole frame but must only advance the clock by its real sample count.
+    let mut encoded_frames: Vec<(Vec<u8>, usize)> = Vec::new();
+    for chunk in samples.chunks(frame_size) {
+        let frame: Vec<i16> = if chunk.len() < frame_size {
+            let mut padded = chunk.to_vec();
+            padded.resize(frame_size, 0);
+            padded
+        } else {
+            chunk.to_vec()
+        };
+        encoded_frames.push((encoder.encode(&frame)?, chunk.len()));
+    }
+
+    if !options.quiet {
+        println!(" {} frames", encoded_frames.len());
+    }
+
+    // Start the pacing clock AFTER encoding, not before. Encoding a long file
+    // takes real time, and the sleep below only ever waits for the clock to
+    // catch up -- so a clock started before the encode is already far past
+    // every frame's target and the whole page floods out at once (audible as a
+    // single click at the receiver).
+    let start = Instant::now();
+
     loop {
-        // Read and decode the audio file
-        let samples = read_audio_file(&options.file, sample_rate)?;
+        // Progress is per-iteration; the RTP and pacing counters above are not.
+        let mut iter_samples_sent = 0usize;
 
-        if !options.quiet {
-            let duration = samples.len() as f64 / sample_rate as f64;
-            println!("  Duration: {:.1}s ({} samples)", duration, samples.len());
-        }
-
-        // Transmit
-        let mut sequence: u16 = 0;
-        let mut timestamp: u32 = 0;
-        let mut samples_sent = 0;
-        let start = Instant::now();
-
-        // Frame duration in seconds (for potential future pacing)
-        let _frame_duration = Duration::from_secs_f64(frame_size as f64 / sample_rate as f64);
-
-        for chunk in samples.chunks(frame_size) {
-            // Pad last chunk if needed
-            let frame: Vec<i16> = if chunk.len() < frame_size {
-                let mut padded = chunk.to_vec();
-                padded.resize(frame_size, 0);
-                padded
-            } else {
-                chunk.to_vec()
-            };
-
-            // Encode
-            let encoded = encoder.encode(&frame)?;
-
+        for (encoded, chunk_len) in &encoded_frames {
             // Build RTP packet
             let packet = RtpPacket::build(
                 options.codec.payload_type(),
                 sequence,
                 timestamp,
                 ssrc,
-                &encoded,
+                encoded,
                 false,
             );
 
@@ -116,11 +145,14 @@ pub async fn run_transmit(options: TransmitOptions) -> Result<(), TransmitError>
             socket.send_to(&packet, dest).await?;
 
             sequence = sequence.wrapping_add(1);
-            timestamp = timestamp.wrapping_add(frame_size as u32);
-            samples_sent += chunk.len();
+            timestamp = timestamp.wrapping_add(ts_increment);
+            iter_samples_sent += chunk_len;
+            total_samples_sent += *chunk_len as u64;
 
-            // Rate limiting - sleep to maintain real-time pace
-            let expected_time = Duration::from_secs_f64(samples_sent as f64 / sample_rate as f64);
+            // Rate limiting - sleep to maintain real-time pace. Paced against
+            // the whole stream, so looping does not drift a frame per pass.
+            let expected_time =
+                Duration::from_secs_f64(total_samples_sent as f64 / sample_rate as f64);
             let elapsed = start.elapsed();
             if expected_time > elapsed {
                 tokio::time::sleep(expected_time - elapsed).await;
@@ -128,7 +160,7 @@ pub async fn run_transmit(options: TransmitOptions) -> Result<(), TransmitError>
 
             // Progress update
             if !options.quiet && sequence.is_multiple_of(50) {
-                let progress = 100.0 * samples_sent as f64 / samples.len() as f64;
+                let progress = 100.0 * iter_samples_sent as f64 / samples.len() as f64;
                 print!("\r  Progress: {:.1}%   ", progress);
                 io::stdout().flush().ok();
             }

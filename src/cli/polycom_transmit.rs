@@ -106,7 +106,7 @@ pub async fn run_polycom_transmit(options: PolycomTransmitOptions) -> Result<(),
     }
 
     // Create transmit socket
-    let socket = create_transmit_socket(options.ttl).await?;
+    let socket = create_transmit_socket(options.ttl, None).await?;
     let dest = SocketAddrV4::new(options.address, options.port);
 
     // Get sample rate for audio decoding (G.722 needs 16kHz, G.711 needs 8kHz)

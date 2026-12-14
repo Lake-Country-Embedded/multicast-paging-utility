@@ -110,6 +110,12 @@ pub enum Commands {
         /// Loop the audio file continuously
         #[arg(long)]
         r#loop: bool,
+
+        /// IP address of the local interface to send from (IP_MULTICAST_IF).
+        /// Without it the kernel's route for the group decides, which on a
+        /// multi-homed host may not be the network the receivers are on.
+        #[arg(short, long)]
+        interface: Option<String>,
     },
 
     /// Run automated testing mode for CI/CD integration.

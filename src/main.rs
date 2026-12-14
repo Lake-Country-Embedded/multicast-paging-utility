@@ -138,6 +138,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             codec,
             ttl,
             r#loop,
+            interface,
         }) => {
             let addr = cli::monitor::parse_address(&address)?;
             let codec_type = codec::CodecType::from_str(&codec)
@@ -150,6 +151,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 codec: codec_type,
                 ttl,
                 loop_audio: r#loop,
+                interface: interface
+                    .map(|i| i.parse::<std::net::Ipv4Addr>())
+                    .transpose()
+                    .map_err(|e| format!("Invalid --interface: {e}"))?,
                 quiet: args.quiet,
             };
 

@@ -41,6 +41,7 @@ pub struct TransmitOptions {
     pub codec: CodecType,
     pub ttl: u8,
     pub loop_audio: bool,
+    pub interface: Option<Ipv4Addr>,
     pub quiet: bool,
 }
 
@@ -53,7 +54,7 @@ pub async fn run_transmit(options: TransmitOptions) -> Result<(), TransmitError>
     }
 
     // Create transmit socket
-    let socket = create_transmit_socket(options.ttl).await?;
+    let socket = create_transmit_socket(options.ttl, options.interface).await?;
     let dest = SocketAddrV4::new(options.address, options.port);
 
     // Create encoder

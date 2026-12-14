@@ -264,8 +264,14 @@ impl Default for MulticastSocketPool {
 }
 
 /// Create a transmit-only multicast socket
-pub async fn create_transmit_socket(ttl: u8) -> Result<TokioUdpSocket, io::Error> {
+pub async fn create_transmit_socket(
+    ttl: u8,
+    interface: Option<Ipv4Addr>,
+) -> Result<TokioUdpSocket, io::Error> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    if let Some(iface) = interface {
+        socket.set_multicast_if_v4(&iface)?;
+    }
 
     // Bind to any available port
     let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);

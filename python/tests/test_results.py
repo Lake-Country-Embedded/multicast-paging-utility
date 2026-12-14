@@ -210,3 +210,30 @@ def test_metric_snapshot_uses_the_jsonl_field_names():
     assert snapshot.packets == 7        # summary calls this packets_received
     assert snapshot.glitches == 3       # summary calls this total_glitches
     assert snapshot.loss_percent == 1.5
+
+
+def _client(tmp_path, **kwargs):
+    from multicast_utility.client import MulticastClient
+
+    binary = tmp_path / "multicast-paging-utility"
+    binary.write_text("")
+    binary.chmod(0o755)
+    return MulticastClient(binary, **kwargs)
+
+
+def test_transmit_passes_the_client_interface(tmp_path):
+    client = _client(tmp_path, interface="192.0.2.10")
+    argv = client._transmit_argv("a.wav", ("224.1.1.1", 5000), "g711ulaw", 32, False, None)
+    assert argv[argv.index("--interface") + 1] == "192.0.2.10"
+
+
+def test_transmit_interface_argument_overrides_the_client(tmp_path):
+    client = _client(tmp_path, interface="192.0.2.10")
+    argv = client._transmit_argv("a.wav", ("224.1.1.1", 5000), "g711ulaw", 32, True, "192.0.2.20")
+    assert argv[argv.index("--interface") + 1] == "192.0.2.20"
+    assert "--loop" in argv
+
+
+def test_transmit_without_interface_leaves_routing_to_the_kernel(tmp_path):
+    argv = _client(tmp_path)._transmit_argv("a.wav", ("224.1.1.1", 5000), "g711ulaw", 32, False, None)
+    assert "--interface" not in argv

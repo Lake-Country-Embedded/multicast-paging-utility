@@ -314,20 +314,15 @@ class MulticastClient:
 
     # -- transmitting ------------------------------------------------------
 
-    def transmit(
+    def _transmit_argv(
         self,
         audio_file: PathLike,
         zone: ZoneLike,
-        *,
-        codec: str = "g711ulaw",
-        ttl: int = 32,
-        loop: bool = False,
-        timeout: float = 60.0,
-    ) -> None:
-        """Send a WAV to a multicast group. Raises on failure.
-
-        Used to stand in for a DUT when validating the rig itself.
-        """
+        codec: str,
+        ttl: int,
+        loop: bool,
+        interface: Optional[str],
+    ) -> list:
         from .config import _coerce
 
         target = _coerce(zone)
@@ -341,13 +336,55 @@ class MulticastClient:
         ]
         if loop:
             argv.append("--loop")
+        chosen_interface = interface or self.interface
+        if chosen_interface:
+            argv += ["--interface", chosen_interface]
+        return argv
 
+    def transmit(
+        self,
+        audio_file: PathLike,
+        zone: ZoneLike,
+        *,
+        codec: str = "g711ulaw",
+        ttl: int = 32,
+        loop: bool = False,
+        timeout: float = 60.0,
+        interface: Optional[str] = None,
+    ) -> None:
+        """Send a WAV to a multicast group and wait for it to finish.
+
+        ``interface`` (or the client's) is the local IP to send from; without
+        it the kernel's multicast route picks, which on a multi-homed host may
+        be the wrong network. Raises on failure.
+        """
+        argv = self._transmit_argv(audio_file, zone, codec, ttl, loop, interface)
         result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
         if result.returncode != 0:
             raise MulticastError(
-                f"transmit to {target} failed (exit {result.returncode}): "
+                f"transmit to {zone} failed (exit {result.returncode}): "
                 f"{result.stderr.strip()[:300]}"
             )
+
+    def start_transmit(
+        self,
+        audio_file: PathLike,
+        zone: ZoneLike,
+        *,
+        codec: str = "g711ulaw",
+        ttl: int = 32,
+        loop: bool = False,
+        interface: Optional[str] = None,
+    ) -> subprocess.Popen:
+        """Start sending a WAV and return at once, for acting mid-page.
+
+        The caller owns the process: ``wait()`` for it or ``terminate()`` it.
+        """
+        argv = self._transmit_argv(audio_file, zone, codec, ttl, loop, interface)
+        logger.debug("starting transmit: %s", " ".join(argv))
+        return subprocess.Popen(
+            argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        )
 
     def version(self) -> str:
         result = subprocess.run(
